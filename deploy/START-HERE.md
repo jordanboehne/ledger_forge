@@ -118,6 +118,12 @@ not `important` or `phase-2`. One entry, one category: if two fit, the categorie
 one of them should be split or dropped. A second facet (a cross-cutting tag, several per entry)
 would be a new column beside this one, never a second value in it.
 
+**Decisions (`A`)** are prescribed knowledge: true because someone chose them, not because they survived
+attack. Fields: `decided by`, `rationale`, `rejected`, `links`. Status `adopted`, closed by a later decision
+as `superseded`. No confidence, no trust tier, no `next`. The router lists them as **Decisions in force**:
+read them as constraints. A decision records what the person actually said yes to, no more. When a finding
+becomes a rule, the decision cites it and the finding goes `superseded` with the decision as cause.
+
 ## 4. Writing and resolving
 
 **Append-only, status-mutable.** An entry is never edited. Status lives in the thread's
@@ -140,6 +146,11 @@ happened, and only the author knows it. Anything it cannot fix it prints as `BY 
   and the blocker stays open.
 - **Replace a finding** with a new one: `supersedes` (incomplete, status `superseded`) or
   `refutes` (wrong, status `withdrawn`). The old entry stays readable.
+- **Withdrawn or voided?** Ask what was wrong. *The claim*: it was sound when filed and something later
+  overturned it, so `withdrawn`, naming the entry that did. *The filing*: wrong thread, missing field, said
+  more than was known, filed twice, so `voided --reason "<why>"`, with `--by <id>` for its replacement. A
+  voided entry leaves every state view and nothing may rest on it; `--voided` lists them. The tool refuses a
+  withdrawal with no cause, and one made the day the entry was filed unless `--overturned` says what changed.
 - **Close a bug** with a bugfix: two rows in one pass, `D-004 → resolved` caused by `R-002`,
   and `R-002 → resolved` caused by itself. A recurrence is a new bug, never a reopen.
 - **When a finding closes an entry, check what else pointed at it in the same pass.**
@@ -150,10 +161,16 @@ happened, and only the author knows it. Anything it cannot fix it prints as `BY 
 python3 state.py --add <thread> B --title "..." --evidence "..." --inference "..." \
    --confidence medium --category <cat> --next "..."        # prints the allocated id
 python3 state.py --status <thread> B-001 resolved --cause F-012
+python3 state.py --status <thread> F-007 voided --reason "filed in the wrong thread" --by F-008
 ```
 
+`--add` refuses a malformed entry and writes nothing: undeclared category, missing field, over a cap.
+`--draft` files it anyway. When its `links` say it `resolves`, `fixes`, `supersedes` or `refutes` an entry in
+the same thread, `--add` writes that entry's status row too. Decisions take `--decidedby --rationale
+--rejected`; bugs take `--symptom --cause --fix --verified`.
+
 Statuses: `open` · `provisional` · `unfalsified` · `load-bearing` · `attested` · `standing`
-(live) · `resolved` · `superseded` · `withdrawn` · `abandoned` · `relocated` (closed). No status
+(live) · `resolved` · `superseded` · `withdrawn` · `abandoned` · `relocated` · `voided` (closed), and `adopted` for a decision in force. No status
 is terminal; `standing` is a claim about terrain and can be overturned like any other.
 
 ## 5. Trust

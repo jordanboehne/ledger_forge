@@ -117,6 +117,21 @@ exactly one.>
 
 ---
 
+## Decisions
+
+<!-- A decision is prescribed knowledge: true because someone chose it.
+### A-001 — <the rule, readable on its own>
+- **status:** adopted
+- **opened:** YYYY-MM-DD
+- **category:** <one of the thread's categories>
+- **decided by:** <who>
+- **rationale:** <why>
+- **rejected:** <options considered and dropped>
+- **links:** supersedes A-00X · cites F-00X
+-->
+
+---
+
 ## Status changes
 
 <!-- Effective status is read from HERE, not from the entry. One row per change, naming the
@@ -125,7 +140,7 @@ exactly one.>
 
      Date is YYYY-MM-DD. To is one of:
      open provisional unfalsified load-bearing attested relocated
-     resolved superseded withdrawn abandoned standing.
+     resolved superseded withdrawn abandoned standing adopted voided.
      Both are validated - run `python3 ../state.py --check`. -->
 
 | Date | Entry | From | To | Caused by |

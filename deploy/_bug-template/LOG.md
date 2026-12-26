@@ -70,6 +70,21 @@ changed, not when the reasoning about it changed.
 
 ---
 
+## Decisions
+
+<!-- A decision is prescribed knowledge: true because someone chose it.
+### A-001 — <the rule, readable on its own>
+- **status:** adopted
+- **opened:** YYYY-MM-DD
+- **category:** <one of the thread's categories>
+- **decided by:** <who>
+- **rationale:** <why>
+- **rejected:** <options considered and dropped>
+- **links:** supersedes A-00X · cites F-00X
+-->
+
+---
+
 ## Status changes
 
 <!-- Effective status is read from HERE, not from the entry. Closing a bug takes two rows

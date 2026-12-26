@@ -491,7 +491,9 @@ class TestAddAndStatusCommands(unittest.TestCase):
         self.f = Fixture({'t': self.HEAD})
 
     def add(self, *args):
-        return self.f.run('--add', 't', *args).stdout.strip()
+        if '--category' not in args:
+            args += ('--category', 'alpha')
+        return self.f.run('--add', 't', *args).stdout.strip().split('\n')[0]
 
     def test_allocates_the_next_id_per_prefix(self):
         self.assertEqual(self.add('F', '--title', 'a', '--evidence', 'x',
@@ -536,8 +538,8 @@ class TestAddAndStatusCommands(unittest.TestCase):
         self.add('F', '--title', 'a', '--evidence', 'x', '--inference', 'y',
                  '--confidence', 'high', '--next', 'z')
         self.f.run('--status', 't', 'F-001', 'load-bearing')
-        self.f.run('--status', 't', 'F-001', 'withdrawn')
-        self.assertIn('| F-001 | load-bearing | withdrawn |', self.f.read('t', 'LOG.md'))
+        self.f.run('--status', 't', 'F-001', 'superseded')
+        self.assertIn('| F-001 | load-bearing | superseded |', self.f.read('t', 'LOG.md'))
 
     def test_bad_input_is_refused(self):
         for args, msg in [
@@ -1285,6 +1287,126 @@ class TestStaleNextStep(unittest.TestCase):
                                  changes='| 2026-09-15 | B-001 | open | resolved | F-001 |')})
         f.run()
         self.assertEqual(f.run('--check').returncode, 0)
+
+
+# ---------------------------------------------------------------- voided ----
+
+class TestVoided(unittest.TestCase):
+    """A voided entry was filed wrong, so it never was part of the project: kept as filed,
+    out of every state view, its defects reported not enforced; the voiding must say why."""
+    BODY = ("## Findings\n\n"
+            "### F-001 — malformed\n- **status:** open\n- **opened:** 2026-09-14\n"
+            "- **evidence:** x\n- **inference:** sixteen\n- **confidence:** high\n\n"
+            "### F-002 — refiled\n- **status:** open\n- **opened:** 2026-09-14\n"
+            "- **evidence:** saw F-001 filed without a next step\n- **inference:** replaces F-001\n"
+            "- **confidence:** high\n- **next:** z\n\n")
+
+    def fx(self, changes):
+        return Fixture({'t': thread(self.BODY, changes=changes)})
+
+    def test_voided_without_reason_fails(self):
+        f = self.fx('| 2026-09-14 | F-001 | open | voided | — |')
+        r = f.run('--check'); self.assertNotEqual(r.returncode, 0)
+        self.assertIn('voided without a reason', r.stdout + r.stderr)
+
+    def test_voided_with_reason_is_clean_and_out_of_state(self):
+        f = self.fx('| 2026-09-14 | F-001 | open | voided | F-002: no next step |')
+        f.run(); r = f.run('--check')
+        self.assertNotIn('F-001', (r.stdout + r.stderr).replace('F-001 filed', ''))
+        self.assertNotIn('sixteen', f.read('STATE.md'))
+        self.assertNotIn('F-001 —', f.read('STATE.md'))
+        self.assertNotIn('F-001', f.entries())
+        self.assertNotIn('F-001', f.read('ROUTER.md'))
+
+    def test_audit_view_shows_defects_as_filed(self):
+        f = self.fx('| 2026-09-14 | F-001 | open | voided | F-002: no next step |')
+        out = f.run('--voided').stdout
+        self.assertIn('F-001', out); self.assertIn('no next step', out)
+
+    def test_resting_on_a_voided_entry_fails(self):
+        body = self.BODY + ("### F-003 — leans\n- **status:** open\n- **opened:** 2026-09-14\n"
+                            "- **evidence:** y\n- **inference:** per F-001\n- **confidence:** high\n- **next:** z\n\n")
+        f = Fixture({'t': thread(body, changes='| 2026-09-14 | F-001 | open | voided | F-002: no next step |')})
+        r = f.run('--check'); self.assertIn('F-003', r.stdout + r.stderr)
+        self.assertIn('voided', r.stdout + r.stderr)
+
+    def test_status_command_requires_reason(self):
+        f = self.fx('')
+        self.assertNotEqual(f.run('--status', 't', 'F-001', 'voided').returncode, 0)
+        r = f.run('--status', 't', 'F-001', 'voided', '--reason', 'no next step', '--by', 'F-002')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('| F-001 | open | voided | F-002: no next step |', f.read('t', 'LOG.md'))
+
+    def test_withdrawn_keeps_its_meaning(self):
+        f = self.fx('| 2026-09-14 | F-001 | open | withdrawn | F-002 |')
+        self.assertIn('| F-001 | withdrawn | F-002 |', f.state())
+
+
+class TestFiling(unittest.TestCase):
+    """What used to be found at the next --check is refused when it is filed."""
+    F = ('--evidence', 'x', '--inference', 'y', '--confidence', 'high', '--next', 'z')
+
+    def setUp(self):
+        head = TestAddAndStatusCommands.HEAD.replace(
+            '**Status:** active', '**Categories:** alpha, beta\n\n**Status:** active').replace(
+            '## Status changes', '## Decisions\n\n---\n\n## Status changes')
+        self.f = Fixture({'t': head})
+
+    def add(self, *a, ok=True):
+        r = self.f.run('--add', 't', *a)
+        self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def test_a_malformed_entry_is_refused_and_leaves_the_log_alone(self):
+        before = self.f.read('t', 'LOG.md')
+        self.assertIn('not declared', self.add('F', '--title', 'a', '--category', 'gamma', *self.F, ok=False))
+        self.assertIn('no category', self.add('F', '--title', 'a', *self.F, ok=False))
+        long = ('--evidence', 'x' * 700, *self.F[2:])
+        self.assertIn('cap 600', self.add('F', '--title', 'a', '--category', 'alpha', *long, ok=False))
+        self.assertIn('rationale', self.add('A', '--title', 'a', '--category', 'alpha', '--decidedby', 'me', ok=False))
+        self.assertEqual(self.f.read('t', 'LOG.md'), before)
+
+    def test_draft_files_it_anyway(self):
+        self.assertIn('F-001', self.add('F', '--title', 'a', '--category', 'gamma', *self.F, '--draft'))
+
+    def test_links_close_what_they_claim_to_close(self):
+        self.add('B', '--title', 'b', '--category', 'alpha', *self.F)
+        self.add('A', '--title', 'old rule', '--category', 'alpha', '--decidedby', 'me', '--rationale', 'r')
+        self.assertIn('B-001 -> resolved', self.add('F', '--title', 'a', '--category', 'alpha', *self.F, '--links', 'resolves B-001'))
+        self.assertIn('A-001 -> superseded', self.add('A', '--title', 'new rule', '--category', 'alpha', '--decidedby', 'me',
+                                                      '--rationale', 'r', '--links', 'supersedes A-001'))
+        self.assertIn('F-001 -> withdrawn', self.add('F', '--title', 'c', '--category', 'alpha', *self.F, '--links', 'refutes F-001'))
+        self.f.run(); self.assertEqual(self.f.run('--check').returncode, 0, self.f.run('--check').stdout)
+
+    def test_a_withdrawal_names_what_overturned_it(self):
+        self.add('F', '--title', 'a', '--category', 'alpha', '--opened', '2026-09-14', *self.F)
+        self.add('F', '--title', 'b', '--category', 'alpha', *self.F)
+        for cause in ((), ('--cause', 'it was wrong'), ('--cause', 'F-099'), ('--cause', 'F-001')):
+            r = self.f.run('--status', 't', 'F-001', 'withdrawn', *cause)
+            self.assertNotEqual(r.returncode, 0, cause); self.assertIn('voided', r.stderr)
+        self.assertEqual(self.f.run('--status', 't', 'F-001', 'withdrawn', '--cause', 'F-002').returncode, 0)
+
+    def test_a_same_day_withdrawal_asks_whether_it_was_misfiled(self):
+        self.add('F', '--title', 'a', '--category', 'alpha', *self.F); self.add('F', '--title', 'b', '--category', 'alpha', *self.F)
+        r = self.f.run('--status', 't', 'F-001', 'withdrawn', '--cause', 'F-002')
+        self.assertNotEqual(r.returncode, 0); self.assertIn('filed the same day', r.stderr)
+        self.assertEqual(self.f.run('--status', 't', 'F-001', 'withdrawn', '--cause', 'F-002', '--overturned', 'a rerun gave the opposite').returncode, 0)
+        self.f.run(); self.assertEqual(self.f.run('--check').returncode, 0, self.f.run('--check').stdout)
+
+    def test_a_hand_written_withdrawal_without_a_cause_fails_the_check(self):
+        for day, code in (('2026-12-20', 0), ('2026-12-27', 1)):       # older rows are left alone
+            f = Fixture({'t': thread(TestVoided.BODY.split('### F-002')[0].replace('high\n', 'high\n- **next:** z\n'),
+                                     changes=f'| {day} | F-001 | open | withdrawn | wrong thread |')})
+            f.run(); r = f.run('--check'); self.assertEqual(r.returncode, code, r.stdout)
+
+    def test_voiding_names_what_was_resting_on_it(self):
+        self.add('F', '--title', 'a', '--category', 'alpha', *self.F)
+        self.add('F', '--title', 'b', '--category', 'alpha', '--evidence', 'x', '--inference', 'per F-001', '--confidence', 'low', '--next', 'z')
+        self.assertNotEqual(self.f.run('--status', 't', 'F-001', 'voided', '--reason', 'oops').returncode, 0, 'a reason says something')
+        r = self.f.run('--status', 't', 'F-001', 'voided', '--reason', 'filed in the wrong thread')
+        self.assertIn('F-002', r.stdout)
+
+    def test_version(self): self.assertRegex(self.f.run('--version').stdout, r'^\d+\.\d+\.\d+')
 
 
 if __name__ == '__main__':

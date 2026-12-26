@@ -91,6 +91,7 @@ read ROUTER.md → read STATE.md → append to the LOG → record status changes
 | `F-###` | Finding | Something now known to be true. **Negative findings count** — "this endpoint does not exist" is a result |
 | `B-###` | Blocker | Something preventing progress. **Every blocker carries a theory from the moment it is opened**, not from when it is resolved |
 | `Q-###` | Question | Unresolved, not currently blocking |
+| `A-###` | Decision | True because someone chose it: who, why, and what was turned down. Never a tested claim |
 
 Each entry keeps **evidence** and **inference** in separate fields. Evidence is what was
 observed — a command, a status code, a count, an exact error. Inference is what it probably
@@ -146,8 +147,8 @@ polluting the column.
 Entries are written once and stay as written, wrong inference included. Only *status* changes,
 and status changes in exactly one place: a table at the bottom of the log.
 
-Closing a blocker is two steps. Write a **new finding** carrying the evidence, with
-`links: resolves B-007`. Then add a row:
+Closing a blocker takes a **new finding** carrying the evidence, with `links: resolves B-007`.
+`--add` writes the status row for you; by hand it is a second step:
 
 ```
 | 2026-09-21 | B-007 | open | resolved | F-012 |
@@ -156,6 +157,9 @@ Closing a blocker is two steps. Write a **new finding** carrying the evidence, w
 Step one without step two is caught: a finding claiming a resolution with no matching row is
 flagged as drift, and the blocker stays open and visibly contested. A claimed fix and a
 recorded fix are different things, and the gap between them is how a log quietly goes wrong.
+
+An entry that was sound and later proved wrong is `withdrawn`, naming what overturned it. One that was
+only filed wrong is `voided`, with a reason, and leaves every view. `--add` refuses most of those up front.
 
 Stale findings work the same way — a fuller derivation is a new entry with
 `links: supersedes F-004`, not an edit.

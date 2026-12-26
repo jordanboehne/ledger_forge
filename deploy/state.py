@@ -40,11 +40,19 @@ HERE = os.environ.get('RESEARCH_HOME') or os.path.dirname(os.path.abspath(__file
 # thread skeleton; _bug-template is the bug register's, copied to bugs/ on install.
 SKIP = {'_template', '_bug-template'}
 FIELD = re.compile(r'^- \*\*(?P<k>[a-z ]+):\*\*\s*(?P<v>.*)$')
-HEAD = re.compile(r'^### (?P<id>[FBQCDR]-\d+)\s*[—-]\s*(?P<title>.+?)\s*$')
+HEAD = re.compile(r'^### (?P<id>[FBQCDRA]-\d+)\s*[—-]\s*(?P<title>.+?)\s*$')
 META = re.compile(r'^\*\*(?P<k>[A-Za-z ]+):\*\*\s*(?P<v>.*)$')
-ACT = re.compile(r'(resolves|supersedes|refutes|challenges|fixes)\s+([FBQCDR]-\d+)')
-CITE = re.compile(r'\b([FBQCDR]-\d{3})\b')
-LIVE = ('open', 'provisional', 'unfalsified', 'load-bearing', 'attested', 'standing')
+ACT = re.compile(r'(resolves|supersedes|refutes|challenges|fixes)\s+([FBQCDRA]-\d+)')
+VERSION = '1.1.0'
+# From this date a withdrawal names the entry that overturned it. Without one nobody can tell
+# whether the claim fell or was only misfiled, and those are different statuses.
+WITHDRAW_FROM = '2026-12-26'
+CITE = re.compile(r'\b([FBQCDRA]-\d{3})\b')
+LIVE = ('open', 'provisional', 'unfalsified', 'load-bearing', 'attested', 'standing',
+        'adopted')
+# A = decision: prescribed knowledge. True because someone decided it, not because it
+# survived attack. adopted -> superseded/withdrawn; no tier, no next.
+DECISION_STATUSES = ('adopted', 'superseded', 'withdrawn', 'voided')
 # confidence is a controlled vocabulary so it groups; anything after the term is
 # kept as a free-text note rather than being allowed to pollute the column
 CONFIDENCE = ('high', 'medium', 'low')
@@ -60,7 +68,11 @@ CONFIDENCE = ('high', 'medium', 'low')
 # 'relocated' is neither wrong nor closed: the entry now lives in another folder.
 # It tombstones locally with a pointer, so the record of where it went survives.
 STATUSES = ('open', 'provisional', 'unfalsified', 'load-bearing', 'attested', 'relocated',
-            'resolved', 'superseded', 'withdrawn', 'abandoned', 'standing')
+            'resolved', 'superseded', 'withdrawn', 'abandoned', 'standing', 'adopted',
+            'voided')
+# 'voided': the FILING was wrong - malformed, wrong thread, mistaken -
+# so the entry never was part of the project. Distinct from 'withdrawn', a sound claim later
+# overturned, which stays as a tombstone. Voided entries are audit records only.
 TRUSTED = ('unfalsified', 'load-bearing', 'attested')
 # how far up the ladder a status sits, for spotting a claim that has earned a
 # tier it was never given. 'attested' is not on this ladder - it is the other
@@ -111,7 +123,7 @@ CAPS = {'evidence': 600, 'inference': 400, 'next': 200, 'why it matters': 400,
         'cause': 400, 'fix': 300, 'detail': 200}
 DETAIL_DIR = 'details'          # details/<thread>/<ID>.md
 CATEGORY_MAX = 12               # a facet stops being a facet past this many values
-ID_RE = re.compile(r'^[FBQCDR]-\d{3}$')
+ID_RE = re.compile(r'^[FBQCDRA]-\d{3}$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
@@ -126,7 +138,7 @@ def days_between(a, b):
     except (ValueError, TypeError):
         return ''
 KIND = {'F': 'finding', 'B': 'blocker', 'Q': 'question', 'C': 'challenge',
-        'D': 'bug', 'R': 'bugfix'}
+        'D': 'bug', 'R': 'bugfix', 'A': 'decision'}
 # A bug and a blocker are different animals. A blocker stops the research; a bug is a
 # defect in the thing being built and can sit open indefinitely without stopping
 # anything. Keeping them apart is what stops a defect register from poisoning findings.
@@ -147,8 +159,8 @@ UNCATEGORIZED = 'uncategorized'   # a parking bucket, advised on every pass
 RELOCATED_CAT = 'relocated'       # the entry's topic lives with its copy elsewhere
 RESERVED_CATS = (UNCATEGORIZED, RELOCATED_CAT)   # valid in any thread, declared or not
 CLOSED_MOVES = ('relocated',)
-QUEUED = ('F', 'B', 'Q', 'C', 'D', 'R')
-DETAIL = ['category', 'symptom', 'cause', 'fix', 'verified',
+QUEUED = ('F', 'B', 'Q', 'C', 'D', 'R', 'A')
+DETAIL = ['category', 'decided by', 'rationale', 'rejected', 'symptom', 'cause', 'fix', 'verified',
           'evidence', 'inference', 'confidence', 'why it matters', 'attestation',
           'type', 'target', 'would falsify', 'tried', 'found', 'outcome', 'links',
           'next']
@@ -210,7 +222,7 @@ def resolve(entries, changes, meta=None):
                     if c.strip()}
     latest = {}
     for row in changes:
-        if len(row) >= 4 and re.match(r'[FBQCDR]-\d+', row[1]):
+        if len(row) >= 4 and re.match(r'[FBQCDRA]-\d+', row[1]):
             latest[row[1]] = (row[0], row[3], row[4].strip() if len(row) > 4 else '')
     by_id = {e['id']: e for e in entries}
     for e in entries:
@@ -251,6 +263,8 @@ def resolve(entries, changes, meta=None):
         e.setdefault('challenges', [])
         e['dependents'] = set()
     for e in entries:
+        if e['status'] == 'voided':      # not part of the project
+            continue
         text = ' '.join(v for k, v in e['body'].items() if k != 'target')
         for cited in set(CITE.findall(text)) | {t for _, t in e['acts']}:
             if cited in by_id and cited != e['id'] and e['id'][0] != 'C':
@@ -289,6 +303,14 @@ def resolve(entries, changes, meta=None):
                 if not b.get('cause'):
                     notes.append('no cause yet - an uncharacterised bug is a guess '
                                  'about where to look')
+            if e['id'][0] == 'A':
+                if not b.get('decided by'):
+                    bad.append('no "decided by" - a decision names who made it')
+                if not b.get('rationale'):
+                    bad.append('no rationale - a decision says why')
+                if e['status'] not in DECISION_STATUSES:
+                    bad.append(f"a decision is adopted, superseded or withdrawn; trust tiers "
+                               f"apply to claims, not choices (got: {e['status_raw']!r})")
             if not b.get('next') and e['status'] == 'open':
                 bad.append('no next step')
             if e['body'].get('opened') and not DATE_RE.match(e['body']['opened'].strip()):
@@ -335,6 +357,11 @@ def resolve(entries, changes, meta=None):
                        f"({', '.join(sorted(fresh))} written since the rule landed) and "
                        f"nothing has tried to break it - attack it, or add "
                        f"'building-on-untested' naming what you accept if it is wrong")
+
+        if e['status'] == 'withdrawn' and (e['changed'] or '') >= WITHDRAW_FROM and \
+                not ID_RE.match((e['cause'] or '').split(':')[0].strip()):
+            bad.append('withdrawn without naming the entry that overturned it. If the filing was '
+                       'the mistake, void it: --status <thread> <id> voided --reason "<why>"')
 
         # --- category: the navigation facet -------------------------------
         cat = (b.get('category') or '').strip().lower()
@@ -488,6 +515,27 @@ def resolve(entries, changes, meta=None):
                          + ', '.join(sorted(derived)[:6])
                          + ' - computed, not observed; recompute before relying on it')
         e['incomplete'], e['notes'] = bad, notes
+    # a voided entry is an audit record, not state. It is kept exactly
+    # as filed - its defects are recorded, never enforced - and the voiding itself must
+    # be well-formed. Integrity (ids, dates, row order) is still checked by check().
+    wd = {e['id'] for e in entries if e['status'] == 'voided'}
+    for e in entries:
+        if e['id'] in wd:
+            e['defects'], e['incomplete'], e['notes'] = e['incomplete'], [], []
+            if (e['cause'] or '').strip() in ('', '—', '-'):
+                e['incomplete'].append('voided without a reason - append a voided row with '
+                                       '--reason (and --by <replacement id> when there is one)')
+        else:
+            # acting on a voided entry (refutes, supersedes...) is how it came to be voided;
+            # citing one as evidence or basis is resting on something that isn't part of the project.
+            # The replacement named in the voided row may say what it replaces.
+            e['defects'] = []
+            acted = {t for _, t in e['acts']}
+            # evidence may observe a voided entry (audit, investigation); nothing else may rest on it
+            text = ' '.join(v for k, v in e['body'].items() if k not in ('target', 'links', 'evidence'))
+            for t in sorted(set(CITE.findall(text)) & wd - acted):
+                if (by_id[t]['cause'] or '').split(':')[0].strip() != e['id']:
+                    e['incomplete'].append(f'cites {t}, which is voided - cite its replacement')
     return entries
 
 
@@ -594,10 +642,10 @@ def check():
             if len(row) >= 4 and row[3].strip().lower() not in STATUSES:
                 problems.append(f'{rel}: status change sets {row[3]!r}, which is not one '
                                 f"of {'/'.join(STATUSES)}")
-            if len(row) >= 2 and re.match(r'[FBQDR]-\d+', row[1]) and row[1] not in known:
+            if len(row) >= 2 and re.match(r'[FBQCDRA]-\d+', row[1]) and row[1] not in known:
                 problems.append(f'{rel}: status change names {row[1]}, which has no entry')
-            if len(row) > 4 and re.match(r'[FBQDR]-\d+', row[4]):
-                if row[4] not in known:
+            if len(row) > 4 and re.match(r'[FBQCDRA]-\d+', row[4]):
+                if row[4].split(':')[0].strip() not in known:   # '<id>: reason' is allowed
                     problems.append(f'{rel}: status change caused by {row[4]}, '
                                     f'which has no entry')
                 # a bugfix is the one entry that legitimately closes itself: it is
@@ -674,9 +722,9 @@ def rows_for(thread, entries):
 
 
 SECTION = {'F': 'Findings', 'B': 'Blockers', 'Q': 'Questions', 'C': 'Challenges',
-           'D': 'Bugs', 'R': 'Bugfixes'}
+           'D': 'Bugs', 'R': 'Bugfixes', 'A': 'Decisions'}
 ORDER = ['status', 'opened', 'category', 'type', 'target', 'would falsify', 'tried', 'found',
-         'outcome', 'attestation', 'symptom', 'cause', 'fix', 'verified',
+         'outcome', 'attestation', 'decided by', 'rationale', 'rejected', 'symptom', 'cause', 'fix', 'verified',
          'evidence', 'inference', 'why it matters',
          'confidence', 'links', 'next']
 
@@ -689,11 +737,16 @@ def _thread_path(name):
 
 
 def add(argv):
-    """Append an entry, allocating the next free id for its prefix."""
+    """Append an entry, allocating the next free id for its prefix. Refuses a malformed one."""
+    draft = '--draft' in argv
+    if draft:
+        argv.remove('--draft')
     a = _parse_flags(argv, ['title', 'evidence', 'inference', 'confidence', 'links',
                             'next', 'why', 'opened', 'status', 'type', 'target',
                             'tried', 'found', 'outcome', 'wouldfalsify',
-                            'attestation', 'category', 'detail', 'buildingonuntested'])
+                            'attestation', 'category', 'detail', 'buildingonuntested',
+                            'decidedby', 'rationale', 'rejected', 'symptom', 'cause',
+                            'fix', 'verified'])
     if len(argv) < 2:
         sys.exit('usage: --add <thread> <F|B|Q> --title ... --evidence ... [...]')
     thread_name, kind = argv[0], argv[1].upper()
@@ -704,7 +757,8 @@ def add(argv):
     nxt = max([int(e['id'][2:]) for e in entries if e['id'][0] == kind] or [0]) + 1
     eid = f'{kind}-{nxt:03d}'
 
-    body = {'status': a.get('status', 'open'),
+    body = {'status': a.get('status', 'adopted' if kind == 'A' else
+                            'resolved' if kind == 'R' else 'open'),
             'opened': a.get('opened', dt.date.today().isoformat())}
     if kind == 'C':
         tgt = a.get('target', '').strip()
@@ -724,6 +778,10 @@ def add(argv):
                  ('attestation', a.get('attestation')),
                  ('detail', a.get('detail')),
                  ('building-on-untested', a.get('buildingonuntested')),
+                 ('decided by', a.get('decidedby')), ('rationale', a.get('rationale')),
+                 ('rejected', a.get('rejected')), ('symptom', a.get('symptom')),
+                 ('cause', a.get('cause')), ('fix', a.get('fix')),
+                 ('verified', a.get('verified')),
                  ('evidence', a.get('evidence')), ('inference', a.get('inference')),
                  ('why it matters', a.get('why')), ('confidence', a.get('confidence')),
                  ('links', a.get('links')), ('next', a.get('next'))):
@@ -732,7 +790,8 @@ def add(argv):
     block = [f"### {eid} — {a.get('title', '(untitled)')}"]
     block += [f'- **{k}:** {body[k]}' for k in ORDER if k in body]
 
-    lines = open(path).read().split('\n')
+    before = open(path).read()
+    lines = before.split('\n')
     head = f'## {SECTION[kind]}'
     try:
         start = next(i for i, l in enumerate(lines) if l.strip() == head)
@@ -744,25 +803,30 @@ def add(argv):
         end -= 1
     lines[end:end] = [''] + block
     open(path, 'w').write('\n'.join(lines))
-    print(eid)
-
-
-def status(argv):
-    """Append a row to a thread's Status changes table."""
-    a = _parse_flags(argv, ['cause', 'date', 'from'])
-    if len(argv) < 3:
-        sys.exit('usage: --status <thread> <id> <to> [--cause F-00X] [--date YYYY-MM-DD]')
-    thread_name, eid, to = argv[0], argv[1], argv[2].lower()
-    if to not in STATUSES:
-        sys.exit(f"to must be one of {'/'.join(STATUSES)} (got {to!r})")
-    path = _thread_path(thread_name)
+    # The entry is judged before it is kept. Filing first and finding out at the next --check
+    # is how most voided entries were made.
     meta, entries, changes, _, _ = parse(path)
     entries = resolve(entries, changes, meta)
-    cur = next((e for e in entries if e['id'] == eid), None)
-    if cur is None:
-        sys.exit(f'{thread_name}: no entry {eid}')
-    row = (f"| {a.get('date', dt.date.today().isoformat())} | {eid} | "
-           f"{a.get('from', cur['status'])} | {to} | {a.get('cause', '—')} |")
+    new = next(e for e in entries if e['id'] == eid)
+    if new['incomplete'] and not draft:
+        open(path, 'w').write(before)
+        sys.exit(f'{thread_name}: not filed. ' + '; '.join(new['incomplete']) +
+                 '. Fix it and add again, or --draft to file it as it is.')
+    print(eid)
+    for verb, tgt in new['acts']:
+        old = next((e for e in entries if e['id'] == tgt), None)
+        if verb in CLOSES and old and old['status'] in LIVE:
+            _append_status(path, thread_name, f"| {body['opened']} | {tgt} | {old['status']} | "
+                                              f"{CLOSES[verb]} | {eid} |")
+            print(f'{tgt} -> {CLOSES[verb]}')
+
+
+# what an entry's links say it did to another entry in the same thread
+CLOSES = {'resolves': 'resolved', 'fixes': 'resolved', 'supersedes': 'superseded',
+          'refutes': 'withdrawn'}
+
+
+def _append_status(path, thread_name, row):
     lines = open(path).read().split('\n')
     try:
         start = next(i for i, l in enumerate(lines) if l.strip() == '## Status changes')
@@ -774,6 +838,47 @@ def status(argv):
         end -= 1
     lines[end:end] = [row]
     open(path, 'w').write('\n'.join(lines))
+
+
+def status(argv):
+    """Append a row to a thread's Status changes table."""
+    a = _parse_flags(argv, ['cause', 'date', 'from', 'reason', 'by', 'overturned'])
+    if len(argv) < 3:
+        sys.exit('usage: --status <thread> <id> <to> [--cause F-00X] [--date YYYY-MM-DD]')
+    thread_name, eid, to = argv[0], argv[1], argv[2].lower()
+    if to not in STATUSES:
+        sys.exit(f"to must be one of {'/'.join(STATUSES)} (got {to!r})")
+    path = _thread_path(thread_name)
+    meta, entries, changes, _, _ = parse(path)
+    entries = resolve(entries, changes, meta)
+    cur = next((e for e in entries if e['id'] == eid), None)
+    if cur is None:
+        sys.exit(f'{thread_name}: no entry {eid}')
+    cause = a.get('cause', '—')
+    if to == 'voided':                  # a voiding says why
+        if len(a.get('reason', '').strip()) < 10:
+            sys.exit('voided needs --reason "<why>" (and --by <replacement id> if one exists)')
+        if a.get('by') and a['by'] not in {x['id'] for t in _threads() for x in
+                                           parse(os.path.join(HERE, t, 'LOG.md'))[1]}:
+            sys.exit(f"--by {a['by']}: no such entry")
+        cause = (f"{a['by']}: " if a.get('by') else '') + a['reason'].replace('|', '/')
+        rests = sorted(cur.get('dependents', ()))
+        if rests:
+            print(f"resting on {eid}; point these at its replacement: {' '.join(rests)}")
+    if to == 'withdrawn':
+        misfiled = ('If the filing was the mistake (wrong thread, missing field, said more than '
+                    'was known), use: voided --reason "<why>" [--by <replacement id>]')
+        if cause == eid or cause not in {e['id'] for e in entries}:
+            sys.exit('withdrawn means a sound claim was later overturned, so name the entry in '
+                     f'this thread that overturned it with --cause. {misfiled}')
+        if cur['body'].get('opened', '') == a.get('date', dt.date.today().isoformat()):
+            if len(a.get('overturned', '').strip()) < 10:
+                sys.exit(f'{eid} was filed the same day. {misfiled}. If something learned since '
+                         'really did overturn it, add --overturned "<what>"')
+            cause += ': ' + a['overturned'].replace('|', '/')
+    row = (f"| {a.get('date', dt.date.today().isoformat())} | {eid} | "
+           f"{a.get('from', cur['status'])} | {to} | {cause} |")
+    _append_status(path, thread_name, row)
     print(f'{eid} -> {to}')
 
 
@@ -900,6 +1005,25 @@ def working_set():
     out += ['', f'{seen} open entr{"y" if seen == 1 else "ies"} · '
             f'{len(cats)} categor{"y" if len(cats) == 1 else "ies"}.']
     return '\n'.join(out).rstrip() + '\n'
+
+
+def voided():
+    """The audit view. Every voided entry, why, and its defects as filed."""
+    out = ['# Voided entries (audit only - not project state)', '']
+    n = 0
+    for t in _threads():
+        meta, entries, changes, _, _ = parse(os.path.join(HERE, t, 'LOG.md'))
+        for e in resolve(entries, changes, meta):
+            if e['status'] != 'voided':
+                continue
+            n += 1
+            out.append(f"- **{e['id']}** `{t}/LOG.md:{e['line']}` voided {e['changed'] or '?'}: "
+                       f"{e['cause'] or '(no reason)'}")
+            for d in e.get('defects', []):
+                out.append(f"  - as filed: {d}")
+    out.insert(2, f'{n} voided.'); out.insert(3, '')
+    print('\n'.join(out).rstrip())
+    return 0
 
 
 def slice_cat(argv):
@@ -1071,7 +1195,7 @@ def _boundary_drift(alltents, floor=5):
                 continue
             text = ' '.join(str(v) for v in e['body'].values())
             for other in alltents:
-                if other != t and re.search(re.escape(other) + r'[ /`]*[FBQCDR]-\d{3}', text):
+                if other != t and re.search(re.escape(other) + r'[ /`]*[FBQCDRA]-\d{3}', text):
                     pairs[(t, other)] += 1
     for (t, other), n in sorted(pairs.items()):
         if n >= floor:
@@ -1220,10 +1344,10 @@ def build_router(threads, write=True):
         '---', '']
 
     live_rows, tomb, advis, questions = [], [], [], []
-    blockers, bugs, standing, findings = [], [], [], []
+    blockers, bugs, standing, findings, decisions = [], [], [], [], []
     for t in threads:
         meta, entries, changes, _, _ = parse(os.path.join(HERE, t, 'LOG.md'))
-        entries = resolve(entries, changes, meta)
+        entries = [e for e in resolve(entries, changes, meta) if e['status'] != 'voided']
         cites = _cites_map(entries)
         for e in entries:
             k = e['id'][0]
@@ -1241,6 +1365,8 @@ def build_router(threads, write=True):
                 bugs.append(row)
             elif k == 'Q':
                 questions.append(row)
+            elif k == 'A':
+                decisions.append(row)
             elif k == 'F':
                 findings.append((TIER_ORDER.get(e['status'], 9),
                                  -int(e['id'][2:]), e['status'], row))
@@ -1264,6 +1390,10 @@ def build_router(threads, write=True):
         out += ['## Open bugs — defects in the thing being built', '',
                 'A bug does not stop the work and may sit here indefinitely.',
                 '', RHEAD] + bugs + ['']
+    if decisions:
+        out += ['## Decisions in force — prescribed, not derived', '',
+                'True because someone decided them. Read as constraints; change one only by',
+                'a new decision that supersedes it.', '', RHEAD] + decisions + ['']
     if standing:
         out += ['## Standing constraints — terrain, never retry', '', RHEAD] + standing + ['']
     if findings:
@@ -1322,7 +1452,7 @@ def build(threads, write=True):
     for t in threads:
         rel = f'{t}/LOG.md'
         meta, entries, changes, stops, _ = parse(os.path.join(HERE, t, 'LOG.md'))
-        entries = resolve(entries, changes, meta)
+        entries = [e for e in resolve(entries, changes, meta) if e['status'] != 'voided']
         facts += rows_for(t, entries)
         live = [e for e in entries if e['status'] in LIVE]
         openb = [e for e in live if e['id'][0] == 'B' and e['status'] == 'open']
@@ -1467,12 +1597,16 @@ def build(threads, write=True):
 
 if __name__ == '__main__':
     argv = sys.argv[1:]
+    if '--version' in argv:
+        print(VERSION); sys.exit(0)
     if '--check' in argv:
         sys.exit(check())
     if '--open' in argv:
         print(working_set()); sys.exit(0)
     if '--repair' in argv:
         argv.remove('--repair'); sys.exit(repair(argv))
+    if '--voided' in argv:
+        sys.exit(voided())
     if '--slice' in argv:
         argv.remove('--slice'); sys.exit(slice_cat(argv))
     if '--detail' in argv:
